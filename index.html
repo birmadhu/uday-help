@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Uday Assistant (Free Mode)</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0f172a; color: #f8fafc; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; margin: 0; padding: 20px; text-align: center; }
+    #mic-btn { width: 120px; height: 120px; border-radius: 50%; border: none; background: #2563eb; color: white; font-size: 18px; font-weight: 600; box-shadow: 0 8px 25px rgba(37,99,235,0.4); cursor: pointer; transition: 0.2s; }
+    #mic-btn.listening { background: #dc2626; transform: scale(1.08); }
+    #status { margin-top: 24px; font-size: 16px; color: #94a3b8; min-height: 24px; }
+    #transcript { margin-top: 16px; font-size: 18px; max-width: 90%; line-height: 1.4; }
+    #key-btn { position: fixed; top: 14px; right: 14px; background: #1e293b; color: #94a3b8; border: 1px solid #334155; padding: 6px 12px; border-radius: 8px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <button id="key-btn" onclick="resetKey()">Set API Key</button>
+  <button id="mic-btn" onclick="toggleListen()">Tap to Speak</button>
+  <div id="status">Ready</div>
+  <div id="transcript"></div>
+
+  <script>
+    const MODEL = "gemini-3.5-flash-lite";
+    const SYSTEM_PROMPT = `You are Uday, a helpful family voice assistant. Keep replies brief, warm, and natural for spoken audio.
+You MUST reply ONLY in valid JSON with this exact schema:
+{
+  "reply": "Short spoken response to the user",
+  "action": "none" | "maps" | "whatsapp" | "call",
+  "target": "Destination name for maps, phone number with country code (e.g. 919099034583) for whatsapp/call, or empty string",
+  "message": "Pre-filled text if action is whatsapp, otherwise empty string"
+}`;
+
+    function getApiKey() {
+      let key = localStorage.getItem("gemini_api_key");
+      if (!key) {
+        key = prompt("Paste your free Google AI Studio Gemini API Key:");
+        if (key) localStorage.setItem("gemini_api_key", key.trim());
+      }
+      return key;
+    }
+
+    function resetKey() {
+      localStorage.removeItem("gemini_api_key");
+      getApiKey();
+    }
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const recognition = new SpeechRecognition();
+    recognition.lang = "en-IN";
+    recognition.interimResults = false;
+    recognition.continuous = false;
+
+    const micBtn = document.getElementById("mic-btn");
+    const statusEl = document.getElementById("status");
+    const transcriptEl = document.getElementById("transcript");
+    let isListening = false;
+
+    function toggleListen() {
+      window.speechSynthesis.cancel(); // Stop any ongoing speech
+      if (isListening) {
+        recognition.stop();
+        return;
+      }
+      if (!getApiKey()) return;
+      try {
+        recognition.start();
+        isListening = true;
+        micBtn.classList.add("listening");
+        micBtn.textContent = "Listening...";
+        statusEl.textContent = "Speak now";
+      } catch (e) {
+        statusEl.textContent = "Mic busy, tap again.";
+      }
+    }
+
+    recognition.onresult = async (event) => {
+      const userText = event.results[0][0].transcript;
+      transcriptEl.textContent = `"${userText}"`;
+      statusEl.textContent = "Thinking...";
+      await askGemini(userText);
+    };
+
+    recognition.onerror = (event) => {
+      statusEl.textContent = "Mic error: " + event.error;
+    };
+
+    recognition.onend = () => {
+      isListening = false;
+      micBtn.classList.remove("listening");
+      micBtn.textContent = "Tap to Speak";
+    };
+
+    async function askGemini(userText) {
+      const apiKey = getApiKey();
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${apiKey}`;
+
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+            contents: [{ role: "user", parts: [{ text: userText }] }],
+            generationConfig: { responseMimeType: "application/json" }
+          })
+        });
+
+        const data = await res.json();
+        const rawJson = data.candidates[0].content.parts[0].text;
+        const result = JSON.parse(rawJson);
+
+        transcriptEl.textContent = result.reply;
+        statusEl.textContent = "Speaking...";
+        speak(result.reply, () => executeAction(result));
+      } catch (err) {
+        statusEl.textContent = "Error connecting to Gemini.";
+        speak("Sorry, I could not connect right now.");
+      }
+    }
+
+    function speak(text, onDone) {
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = "en-IN";
+      utterance.rate = 1.0;
+      utterance.onend = () => {
+        statusEl.textContent = "Ready";
+        if (onDone) onDone();
+      };
+      window.speechSynthesis.speak(utterance);
+    }
+
+    function executeAction(result) {
+      if (result.action === "maps" && result.target) {
+        window.open(`https://maps.google.com/?q=${encodeURIComponent(result.target)}`, "_blank");
+      } else if (result.action === "whatsapp" && result.target) {
+        const cleanNum = result.target.replace(/\D/g, "");
+        window.open(`https://wa.me/${cleanNum}?text=${encodeURIComponent(result.message || "")}`, "_blank");
+      } else if (result.action === "call" && result.target) {
+        window.location.href = `tel:${result.target}`;
+      }
+    }
+  </script>
+</body>
+</html>
